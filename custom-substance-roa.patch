@@ -1,0 +1,1707 @@
+diff --git a/app/src/main/java/com/isaakhanimann/journal/data/room/AppDatabase.kt b/app/src/main/java/com/isaakhanimann/journal/data/room/AppDatabase.kt
+index 4b3e8af..07432ac 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/data/room/AppDatabase.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/data/room/AppDatabase.kt
+@@ -23,6 +23,7 @@ import androidx.room.Database
+ import androidx.room.RoomDatabase
+ import androidx.room.TypeConverters
+ import com.isaakhanimann.journal.data.room.experiences.ExperienceDao
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomRoaInfoConverter
+ import com.isaakhanimann.journal.data.room.experiences.entities.CustomSubstance
+ import com.isaakhanimann.journal.data.room.experiences.entities.CustomUnit
+ import com.isaakhanimann.journal.data.room.experiences.entities.Experience
+@@ -33,9 +34,9 @@ import com.isaakhanimann.journal.data.room.experiences.entities.ShulginRating
+ import com.isaakhanimann.journal.data.room.experiences.entities.SubstanceCompanion
+ import com.isaakhanimann.journal.data.room.experiences.entities.TimedNote
+ 
+-@TypeConverters(InstantConverter::class, AdaptiveColorConverter::class)
++@TypeConverters(InstantConverter::class, AdaptiveColorConverter::class, CustomRoaInfoConverter::class)
+ @Database(
+-    version = 8,
++    version = 9,
+     entities = [Experience::class, Ingestion::class, SubstanceCompanion::class, CustomSubstance::class, ShulginRating::class, TimedNote::class, CustomUnit::class],
+     autoMigrations = [
+         AutoMigration (from = 1, to = 2),
+@@ -45,6 +46,7 @@ import com.isaakhanimann.journal.data.room.experiences.entities.TimedNote
+         AutoMigration (from = 5, to = 6),
+         AutoMigration (from = 6, to = 7),
+         AutoMigration (from = 7, to = 8),
++        AutoMigration (from = 8, to = 9),
+     ]
+ )
+ abstract class AppDatabase : RoomDatabase() {
+diff --git a/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/ExperienceDao.kt b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/ExperienceDao.kt
+index b584968..8412957 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/ExperienceDao.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/ExperienceDao.kt
+@@ -259,7 +259,7 @@ interface ExperienceDao {
+     @Query("SELECT DISTINCT substanceName FROM ingestion")
+     fun getLoggedSubstanceNamesFlow(): Flow<List<String>>
+ 
+-    @Query("DELETE FROM substancecompanion WHERE substanceName NOT IN (SELECT substanceName FROM ingestion)")
++    @Query("DELETE FROM substancecompanion WHERE substanceName NOT IN (SELECT substanceName FROM ingestion) AND substanceName NOT IN (SELECT name FROM customsubstance)")
+     suspend fun deleteUnusedSubstanceCompanions()
+ 
+     @Delete
+diff --git a/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomRoaInfo.kt b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomRoaInfo.kt
+new file mode 100644
+index 0000000..e08013e
+--- /dev/null
++++ b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomRoaInfo.kt
+@@ -0,0 +1,72 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.data.room.experiences.entities
++
++import com.isaakhanimann.journal.data.substances.AdministrationRoute
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationRange
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationUnits
++import com.isaakhanimann.journal.data.substances.classes.roa.Roa
++import com.isaakhanimann.journal.data.substances.classes.roa.RoaDose
++import com.isaakhanimann.journal.data.substances.classes.roa.RoaDuration
++import kotlinx.serialization.Serializable
++
++// one duration range the user typed in, e.g. 30-60 minutes
++@Serializable
++data class CustomDurationRange(
++    val min: Float,
++    val max: Float,
++    val units: DurationUnits
++) {
++    fun toDurationRange() = DurationRange(min = min, max = max, units = units)
++}
++
++// what the user knows about one route of administration of a custom substance.
++// The dose limits are in the units of the custom substance.
++@Serializable
++data class CustomRoaInfo(
++    val route: AdministrationRoute,
++    // the lowest dose that counts as a light dose, so anything below it is a threshold dose
++    val lightMin: Double? = null,
++    val commonMin: Double? = null,
++    val strongMin: Double? = null,
++    val heavyMin: Double? = null,
++    val onset: CustomDurationRange? = null,
++    val comeup: CustomDurationRange? = null,
++    val peak: CustomDurationRange? = null,
++    val offset: CustomDurationRange? = null,
++) {
++    val hasDose: Boolean
++        get() = lightMin != null || commonMin != null || strongMin != null || heavyMin != null
++
++    val hasDuration: Boolean
++        get() = onset != null || comeup != null || peak != null || offset != null
++
++    fun toRoaDose(units: String): RoaDose? =
++        if (hasDose) RoaDose(units, lightMin, commonMin, strongMin, heavyMin) else null
++
++    // total and afterglow stay empty: the timeline only needs onset, comeup, peak and offset
++    fun toRoaDuration(): RoaDuration? =
++        if (hasDuration) {
++            RoaDuration(
++                onset = onset?.toDurationRange(),
++                comeup = comeup?.toDurationRange(),
++                peak = peak?.toDurationRange(),
++                offset = offset?.toDurationRange(),
++                total = null,
++                afterglow = null
++            )
++        } else {
++            null
++        }
++
++    fun toRoa(units: String): Roa = Roa(
++        route = route,
++        roaDose = toRoaDose(units),
++        roaDuration = toRoaDuration(),
++        bioavailability = null
++    )
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomRoaInfoConverter.kt b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomRoaInfoConverter.kt
+new file mode 100644
+index 0000000..cb1da5d
+--- /dev/null
++++ b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomRoaInfoConverter.kt
+@@ -0,0 +1,24 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.data.room.experiences.entities
++
++import androidx.room.TypeConverter
++import kotlinx.serialization.builtins.ListSerializer
++import kotlinx.serialization.json.Json
++
++class CustomRoaInfoConverter {
++    private val json = Json { ignoreUnknownKeys = true }
++    private val serializer = ListSerializer(CustomRoaInfo.serializer())
++
++    @TypeConverter
++    fun fromList(list: List<CustomRoaInfo>): String = json.encodeToString(serializer, list)
++
++    // unreadable text gives no routes instead of crashing the whole journal
++    @TypeConverter
++    fun toList(text: String): List<CustomRoaInfo> =
++        runCatching { json.decodeFromString(serializer, text) }.getOrDefault(emptyList())
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomSubstance.kt b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomSubstance.kt
+index c9651cb..87b78ec 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomSubstance.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomSubstance.kt
+@@ -18,6 +18,7 @@
+ 
+ package com.isaakhanimann.journal.data.room.experiences.entities
+ 
++import androidx.room.ColumnInfo
+ import androidx.room.Entity
+ import androidx.room.PrimaryKey
+ import kotlinx.serialization.Serializable
+@@ -32,4 +33,13 @@ data class CustomSubstance(
+     val name: String,
+     var units: String,
+     var description: String,
++    // optional plural of the units, e.g. "sprays" for "spray"
++    @ColumnInfo(defaultValue = "''")
++    var pluralUnits: String = "",
++    // dose limits and durations per route of administration
++    @ColumnInfo(defaultValue = "'[]'")
++    var roaInfos: List<CustomRoaInfo> = emptyList(),
++    // days after an ingestion until the tolerance has faded by half, and until it has fully faded
++    var halfToleranceInDays: Float? = null,
++    var zeroToleranceInDays: Float? = null,
+ )
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomSubstanceExtensions.kt b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomSubstanceExtensions.kt
+new file mode 100644
+index 0000000..d33a21a
+--- /dev/null
++++ b/app/src/main/java/com/isaakhanimann/journal/data/room/experiences/entities/CustomSubstanceExtensions.kt
+@@ -0,0 +1,53 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.data.room.experiences.entities
++
++import com.isaakhanimann.journal.data.room.experiences.ExperienceRepository
++import com.isaakhanimann.journal.data.substances.AdministrationRoute
++import com.isaakhanimann.journal.data.substances.repositories.SubstanceRepositoryInterface
++import com.isaakhanimann.journal.data.substances.classes.Substance
++import com.isaakhanimann.journal.data.substances.classes.Tolerance
++import com.isaakhanimann.journal.data.substances.classes.roa.Roa
++import com.isaakhanimann.journal.ui.tabs.search.custom.daysText
++
++fun CustomSubstance.getRoa(route: AdministrationRoute): Roa? =
++    roaInfos.firstOrNull { it.route == route }?.toRoa(units)
++
++// lets the timeline and the dose dots treat a custom substance like a PsychonautWiki one
++fun CustomSubstance.toSubstance(): Substance {
++    val half = halfToleranceInDays
++    val zero = zeroToleranceInDays
++    return Substance(
++        name = name,
++        commonNames = emptyList(),
++        url = "",
++        isApproved = false,
++        tolerance = if (half != null || zero != null) {
++            Tolerance(full = null, half = half?.let { daysText(it) }, zero = zero?.let { daysText(it) })
++        } else {
++            null
++        },
++        crossTolerances = emptyList(),
++        addictionPotential = null,
++        toxicities = emptyList(),
++        categories = emptyList(),
++        summary = description.ifBlank { null },
++        effectsSummary = null,
++        dosageRemark = null,
++        generalRisks = null,
++        longtermRisks = null,
++        saferUse = emptyList(),
++        interactions = null,
++        roas = roaInfos.map { it.toRoa(units) }
++    )
++}
++
++// the PsychonautWiki substance with this name, or else the custom substance with this name
++suspend fun SubstanceRepositoryInterface.getSubstanceOrCustom(
++    name: String,
++    experienceRepo: ExperienceRepository
++): Substance? = getSubstance(name) ?: experienceRepo.getCustomSubstance(name)?.toSubstance()
+diff --git a/app/src/main/java/com/isaakhanimann/journal/data/substances/classes/roa/DurationUnits.kt b/app/src/main/java/com/isaakhanimann/journal/data/substances/classes/roa/DurationUnits.kt
+index 44b7f5f..dce543f 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/data/substances/classes/roa/DurationUnits.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/data/substances/classes/roa/DurationUnits.kt
+@@ -18,6 +18,9 @@
+ 
+ package com.isaakhanimann.journal.data.substances.classes.roa
+ 
++import kotlinx.serialization.Serializable
++
++@Serializable
+ enum class DurationUnits(val text: String) {
+     SECONDS("seconds") {
+         override val inSecondsMultiplier = 1
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/JournalViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/JournalViewModel.kt
+index 2c03752..2cfeed8 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/JournalViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/JournalViewModel.kt
+@@ -116,8 +116,9 @@ class JournalViewModel @Inject constructor(
+     val durations: StateFlow<Map<Int, Duration>> =
+         experienceRepo.getSortedExperienceWithIngestionsCompanionsAndRatingsFlow()
+             .map { experiences ->
++                val customSubstances = experienceRepo.getAllCustomSubstances()
+                 experiences.mapNotNull { experience ->
+-                    experienceDuration(myEffectLines(experience.ingestionsWithCompanions, substanceRepo))
++                    experienceDuration(myEffectLines(experience.ingestionsWithCompanions, substanceRepo, customSubstances))
+                         ?.let { experience.experience.id to it }
+                 }.toMap()
+             }
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/CalendarJournalScreen.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/CalendarJournalScreen.kt
+index 8e5679d..ad98625 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/CalendarJournalScreen.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/CalendarJournalScreen.kt
+@@ -71,6 +71,7 @@ import com.kizitonwose.calendar.core.firstDayOfWeekFromLocale
+ import kotlinx.coroutines.launch
+ import java.time.LocalDate
+ import java.time.YearMonth
++import androidx.compose.runtime.collectAsState
+ 
+ @Preview
+ @Composable
+@@ -197,6 +198,7 @@ fun ExperienceRowWithFetch(
+     LaunchedEffect(key1 = experienceId) {
+         experienceState.value = viewModel.getExperience(experienceId)
+     }
++    val customSubstances by viewModel.customSubstances.collectAsState()
+     experienceState.value?.let { experience ->
+         ExperienceRow(
+             experience,
+@@ -205,7 +207,7 @@ fun ExperienceRowWithFetch(
+                 navigateToExperiencePopNothing(experienceId)
+             },
+             isTimeRelativeToNow = false,
+-            duration = remember(experience) { viewModel.getDuration(experience) }
++            duration = remember(experience, customSubstances) { viewModel.getDuration(experience, customSubstances) }
+         )
+     }
+ }
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/ExperienceFetchViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/ExperienceFetchViewModel.kt
+index 852fe04..679960e 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/ExperienceFetchViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/calendar/ExperienceFetchViewModel.kt
+@@ -27,6 +27,11 @@ import com.isaakhanimann.journal.ui.tabs.journal.experience.myEffectLines
+ import java.time.Duration
+ import dagger.hilt.android.lifecycle.HiltViewModel
+ import javax.inject.Inject
++import androidx.lifecycle.viewModelScope
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomSubstance
++import kotlinx.coroutines.flow.SharingStarted
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.stateIn
+ 
+ 
+ @HiltViewModel
+@@ -39,6 +44,13 @@ class ExperienceFetchViewModel @Inject constructor(
+         return experienceRepo.getExperienceWithIngestionsCompanionsAndRatings(experienceId)
+     }
+ 
+-    fun getDuration(experience: ExperienceWithIngestionsCompanionsAndRatings): Duration? =
+-        experienceDuration(myEffectLines(experience.ingestionsWithCompanions, substanceRepo))
++    // so that durations of custom substances show up in the calendar as soon as they are known
++    val customSubstances: StateFlow<List<CustomSubstance>> = experienceRepo.getCustomSubstancesFlow()
++        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
++
++    fun getDuration(
++        experience: ExperienceWithIngestionsCompanionsAndRatings,
++        customSubstances: List<CustomSubstance> = emptyList()
++    ): Duration? =
++        experienceDuration(myEffectLines(experience.ingestionsWithCompanions, substanceRepo, customSubstances))
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/ExperienceViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/ExperienceViewModel.kt
+index a12d206..36e063d 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/ExperienceViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/ExperienceViewModel.kt
+@@ -87,6 +87,7 @@ import com.isaakhanimann.journal.ui.tabs.journal.experience.timeline.PlannedInge
+ import java.time.Instant
+ import java.time.temporal.ChronoUnit
+ import javax.inject.Inject
++import com.isaakhanimann.journal.data.room.experiences.entities.getSubstanceOrCustom
+ 
+ @HiltViewModel
+ class ExperienceViewModel @Inject constructor(
+@@ -351,7 +352,7 @@ class ExperienceViewModel @Inject constructor(
+         sortedIngestionsWithCompanionsFlow.map { ingestionsWithComps ->
+             ingestionsWithComps.map { oneIngestionWithComp ->
+                 val ingestion = oneIngestionWithComp.ingestion
+-                val roa = substanceRepo.getSubstance(oneIngestionWithComp.ingestion.substanceName)
++                val roa = substanceRepo.getSubstanceOrCustom(oneIngestionWithComp.ingestion.substanceName, experienceRepo)
+                     ?.getRoa(ingestion.administrationRoute)
+                 val roaDuration = roa?.roaDuration
+                 IngestionWithAssociatedData(
+@@ -383,7 +384,7 @@ class ExperienceViewModel @Inject constructor(
+             val ingestionElements =
+                 getIngestionElements(sortedIngestionsWith = sortedIngestionsWith)
+             val substances =
+-                ingestionElements.mapNotNull { substanceRepo.getSubstance(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName) }
++                ingestionElements.mapNotNull { substanceRepo.getSubstanceOrCustom(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName, experienceRepo) }
+             val dataForEffectLines = getDataForEffectTimelines(ingestionElements, substances)
+             val timelineDisplayOption = if (isTimelineHidden) {
+                 TimelineDisplayOption.Hidden
+@@ -428,7 +429,7 @@ class ExperienceViewModel @Inject constructor(
+ 
+     val dataForEffectTimelinesFlow = ingestionElementsFlow.map { ingestionElements ->
+         val substances =
+-            ingestionElements.mapNotNull { substanceRepo.getSubstance(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName) }
++            ingestionElements.mapNotNull { substanceRepo.getSubstanceOrCustom(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName, experienceRepo) }
+         getDataForEffectTimelines(ingestionElements = ingestionElements, substances = substances)
+     }.stateIn(
+         initialValue = emptyList(),
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/MyEffectLines.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/MyEffectLines.kt
+index cb13f78..01c9a98 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/MyEffectLines.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/MyEffectLines.kt
+@@ -21,18 +21,24 @@ package com.isaakhanimann.journal.ui.tabs.journal.experience
+ import com.isaakhanimann.journal.data.room.experiences.relations.IngestionWithCompanionAndCustomUnit
+ import com.isaakhanimann.journal.data.substances.repositories.SubstanceRepositoryInterface
+ import com.isaakhanimann.journal.ui.tabs.journal.experience.components.DataForOneEffectLine
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomSubstance
++import com.isaakhanimann.journal.data.room.experiences.entities.toSubstance
++import com.isaakhanimann.journal.data.substances.classes.Substance
+ 
+ // the lines of the experience screen's main timeline, for use outside the screen
+ fun myEffectLines(
+     ingestionsWithCompanions: List<IngestionWithCompanionAndCustomUnit>,
+     substanceRepo: SubstanceRepositoryInterface,
++    customSubstances: List<CustomSubstance> = emptyList(),
+ ): List<DataForOneEffectLine> {
++    fun substanceNamed(name: String): Substance? =
++        substanceRepo.getSubstance(name) ?: customSubstances.firstOrNull { it.name == name }?.toSubstance()
+     val mine = ingestionsWithCompanions
+         .filter { it.ingestion.consumerName == null }
+         .sortedBy { it.ingestion.time }
+         .map { ingestionWithCompanion ->
+             val ingestion = ingestionWithCompanion.ingestion
+-            val roa = substanceRepo.getSubstance(ingestion.substanceName)?.getRoa(ingestion.administrationRoute)
++            val roa = substanceNamed(ingestion.substanceName)?.getRoa(ingestion.administrationRoute)
+             IngestionWithAssociatedData(
+                 ingestionWithCompanionAndCustomUnit = ingestionWithCompanion,
+                 roaDuration = roa?.roaDuration,
+@@ -41,7 +47,7 @@ fun myEffectLines(
+         }
+     val elements = ExperienceViewModel.getIngestionElements(mine)
+     val substances = elements.mapNotNull {
+-        substanceRepo.getSubstance(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName)
++        substanceNamed(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName)
+     }
+     return ExperienceViewModel.getDataForEffectTimelines(ingestionElements = elements, substances = substances)
+ }
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/livenotification/LiveNotificationController.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/livenotification/LiveNotificationController.kt
+index dc981d4..ecf7e18 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/livenotification/LiveNotificationController.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/livenotification/LiveNotificationController.kt
+@@ -164,7 +164,7 @@ class LiveNotificationController @Inject constructor(
+     }
+ 
+     private suspend fun build(experience: Experience, now: Instant): RefreshDecision.Post? {
+-        val lines = myEffectLines(experienceRepo.getIngestionsWithCompanions(experience.id), substanceRepo)
++        val lines = myEffectLines(experienceRepo.getIngestionsWithCompanions(experience.id), substanceRepo, experienceRepo.getAllCustomSubstances())
+         if (lines.isEmpty()) return null
+         val model = AllTimelinesModel(
+             dataForLines = lines,
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/timeline/screen/TimelineScreenViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/timeline/screen/TimelineScreenViewModel.kt
+index be9b4f7..76cb3a5 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/timeline/screen/TimelineScreenViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/journal/experience/timeline/screen/TimelineScreenViewModel.kt
+@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.stateIn
+ import java.time.Instant
+ import java.time.temporal.ChronoUnit
+ import javax.inject.Inject
++import com.isaakhanimann.journal.data.room.experiences.entities.getSubstanceOrCustom
+ 
+ @HiltViewModel
+ class TimelineScreenViewModel @Inject constructor(
+@@ -146,7 +147,7 @@ class TimelineScreenViewModel @Inject constructor(
+         sortedIngestionsWithCompanionsFlow.map { ingestionsWithComps ->
+             ingestionsWithComps.map { oneIngestionWithComp ->
+                 val ingestion = oneIngestionWithComp.ingestion
+-                val roa = substanceRepo.getSubstance(oneIngestionWithComp.ingestion.substanceName)
++                val roa = substanceRepo.getSubstanceOrCustom(oneIngestionWithComp.ingestion.substanceName, experienceRepo)
+                     ?.getRoa(ingestion.administrationRoute)
+                 val roaDuration = roa?.roaDuration
+                 IngestionWithAssociatedData(
+@@ -161,7 +162,7 @@ class TimelineScreenViewModel @Inject constructor(
+         ingestionsWithAssociatedDataFlow.map { ingestionWithAssociatedData ->
+             val ingestionElements = getIngestionElements(ingestionWithAssociatedData)
+             val substances =
+-                ingestionElements.mapNotNull { substanceRepo.getSubstance(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName) }
++                ingestionElements.mapNotNull { substanceRepo.getSubstanceOrCustom(it.ingestionWithCompanionAndCustomUnit.ingestion.substanceName, experienceRepo) }
+             ExperienceViewModel.getDataForEffectTimelines(
+                 ingestionElements = ingestionElements,
+                 substances = substances
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt
+index fb5443c..76de4e7 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt
+@@ -40,7 +40,7 @@ fun AddCustomSubstanceAndContinueScreen(
+     viewModel: AddCustomSubstanceViewModel = hiltViewModel()
+ ) {
+     LaunchedEffect(Unit) {
+-        viewModel.name = initialName
++        viewModel.form.name = initialName
+     }
+     Scaffold(
+         topBar = {
+@@ -68,12 +68,8 @@ fun AddCustomSubstanceAndContinueScreen(
+     ) { padding ->
+         AddOrEditCustomSubstanceContent(
+             padding = padding,
+-            name = viewModel.name,
+-            units = viewModel.units,
+-            description = viewModel.description,
+-            onNameChange = { viewModel.name = it },
+-            onUnitsChange = { viewModel.units = it },
+-            onDescriptionChange = { viewModel.description = it },
++            form = viewModel.form,
++            alreadyUsedColors = viewModel.alreadyUsedColors
+         )
+     }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt
+index 946f540..5d8a7bb 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt
+@@ -41,7 +41,7 @@ fun AddCustomSubstanceScreen(
+     viewModel: AddCustomSubstanceViewModel = hiltViewModel()
+ ) {
+     LaunchedEffect(Unit) {
+-        viewModel.name = initialName
++        viewModel.form.name = initialName
+     }
+     SaveFailedDialog(viewModel.saveGuard)
+     Scaffold(
+@@ -70,12 +70,8 @@ fun AddCustomSubstanceScreen(
+     ) { padding ->
+         AddOrEditCustomSubstanceContent(
+             padding = padding,
+-            name = viewModel.name,
+-            units = viewModel.units,
+-            description = viewModel.description,
+-            onNameChange = { viewModel.name = it },
+-            onUnitsChange = { viewModel.units = it },
+-            onDescriptionChange = { viewModel.description = it },
++            form = viewModel.form,
++            alreadyUsedColors = viewModel.alreadyUsedColors
+         )
+     }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt
+index f9f4aa0..664e638 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt
+@@ -1,32 +1,22 @@
+ /*
+- * Copyright (c) 2022. Isaak Hanimann.
+- * This file is part of PsychonautWiki Journal.
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
+  *
+- * PsychonautWiki Journal is free software: you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation, either version 3 of the License, or (at
+- * your option) any later version.
+- *
+- * PsychonautWiki Journal is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
+- *
+- * You should have received a copy of the GNU General Public License
+- * along with PsychonautWiki Journal.  If not, see https://www.gnu.org/licenses/gpl-3.0.en.html.
++ * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
+ package com.isaakhanimann.journal.ui.tabs.search.custom
+ 
+-import com.isaakhanimann.journal.ui.utils.SaveGuard
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.setValue
+ import androidx.lifecycle.ViewModel
+ import androidx.lifecycle.viewModelScope
+ import com.isaakhanimann.journal.data.room.experiences.ExperienceRepository
+-import com.isaakhanimann.journal.data.room.experiences.entities.CustomSubstance
++import com.isaakhanimann.journal.data.room.experiences.entities.AdaptiveColor
++import com.isaakhanimann.journal.ui.tabs.settings.colors.newCompanion
++import com.isaakhanimann.journal.ui.utils.SaveGuard
+ import dagger.hilt.android.lifecycle.HiltViewModel
++import kotlinx.coroutines.launch
+ import javax.inject.Inject
+ 
+ @HiltViewModel
+@@ -34,23 +24,33 @@ class AddCustomSubstanceViewModel @Inject constructor(
+     val experienceRepo: ExperienceRepository,
+ ) : ViewModel() {
+ 
+-    var name by mutableStateOf("")
+-    var units by mutableStateOf("")
+-    var description by mutableStateOf("")
++    val form = CustomSubstanceFormState()
+ 
+-    val isValid get() = name.isNotBlank() && units.isNotBlank()
++    // the colors other substances already use, to help picking a different one
++    var alreadyUsedColors by mutableStateOf<List<AdaptiveColor>>(emptyList())
++        private set
++
++    val isValid get() = form.isValid
+ 
+     val saveGuard = SaveGuard(viewModelScope)
+ 
++    init {
++        viewModelScope.launch {
++            val companions = experienceRepo.getAllSubstanceCompanions()
++            alreadyUsedColors = companions.map { it.color }
++            form.color = newCompanion(substanceName = "", configured = companions).color
++        }
++    }
++
+     fun addCustomSubstance(onDone: (customSubstanceName: String) -> Unit) {
+-        val customSubstance = CustomSubstance(
+-            name = name,
+-            units = units,
+-            description = description
+-        )
++        val customSubstance = form.toCustomSubstance()
++        val companion = form.toCompanion()
+         saveGuard.save(
+-            action = { experienceRepo.insert(customSubstance) },
++            action = {
++                experienceRepo.insert(customSubstance)
++                experienceRepo.insert(companion)
++            },
+             onSaved = { onDone(customSubstance.name) }
+         )
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddDoseAndDurationDialog.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddDoseAndDurationDialog.kt
+new file mode 100644
+index 0000000..6805e85
+--- /dev/null
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddDoseAndDurationDialog.kt
+@@ -0,0 +1,247 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.ui.tabs.search.custom
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.imePadding
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.filled.ArrowBack
++import androidx.compose.material.icons.filled.Check
++import androidx.compose.material3.DropdownMenu
++import androidx.compose.material3.DropdownMenuItem
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TopAppBar
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.window.Dialog
++import androidx.compose.ui.window.DialogProperties
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomRoaInfo
++import com.isaakhanimann.journal.data.substances.AdministrationRoute
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationUnits
++import com.isaakhanimann.journal.ui.theme.horizontalPadding
++
++// full screen form for the doses and durations of one route of a custom substance
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun AddDoseAndDurationDialog(
++    initial: RoaFormState,
++    isEditing: Boolean,
++    selectableRoutes: List<AdministrationRoute>,
++    units: String,
++    onDismiss: () -> Unit,
++    onSave: (CustomRoaInfo) -> Unit,
++) {
++    var form by remember { mutableStateOf(initial) }
++    Dialog(
++        onDismissRequest = onDismiss,
++        properties = DialogProperties(usePlatformDefaultWidth = false)
++    ) {
++        Surface(modifier = Modifier.fillMaxSize()) {
++            Scaffold(
++                topBar = {
++                    TopAppBar(
++                        title = { Text(if (isEditing) "Edit Dose & Duration" else "Add Dose & Duration") },
++                        navigationIcon = {
++                            IconButton(onClick = onDismiss) {
++                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
++                            }
++                        },
++                        actions = {
++                            IconButton(
++                                onClick = { form.toInfo()?.let(onSave) },
++                                enabled = form.isValid
++                            ) {
++                                Icon(Icons.Filled.Check, contentDescription = "Save")
++                            }
++                        }
++                    )
++                }
++            ) { padding ->
++                Column(
++                    modifier = Modifier
++                        .padding(padding)
++                        .imePadding()
++                        .padding(horizontal = horizontalPadding)
++                        .verticalScroll(rememberScrollState())
++                ) {
++                    Row(
++                        modifier = Modifier.fillMaxWidth(),
++                        horizontalArrangement = Arrangement.SpaceBetween,
++                        verticalAlignment = Alignment.CenterVertically
++                    ) {
++                        Text("Administration route", style = MaterialTheme.typography.titleMedium)
++                        RouteDropdown(
++                            selected = form.route,
++                            routes = selectableRoutes,
++                            onSelect = { form = form.copy(route = it) }
++                        )
++                    }
++                    Spacer(modifier = Modifier.height(10.dp))
++                    Text("Dose", style = MaterialTheme.typography.titleMedium)
++                    NumberField("Threshold", form.threshold, units, isError = form.threshold.isBlank()) {
++                        form = form.copy(threshold = it)
++                    }
++                    NumberField("Common Min", form.commonMin, units, isError = form.commonMin.isBlank()) {
++                        form = form.copy(commonMin = it)
++                    }
++                    NumberField("Strong Min", form.strongMin, units, isError = form.strongMin.isBlank()) {
++                        form = form.copy(strongMin = it)
++                    }
++                    NumberField("Heavy Min", form.heavyMin, units, isError = form.heavyMin.isBlank()) {
++                        form = form.copy(heavyMin = it)
++                    }
++                    Spacer(modifier = Modifier.height(16.dp))
++                    Text("Duration", style = MaterialTheme.typography.titleMedium)
++                    Text(
++                        "Optional. Leave all duration fields empty to save dose only. If you add duration, complete every range.",
++                        style = MaterialTheme.typography.bodyMedium
++                    )
++                    DurationRow("Onset", form.onset) { form = form.copy(onset = it) }
++                    DurationRow("Comeup", form.comeup) { form = form.copy(comeup = it) }
++                    DurationRow("Peak", form.peak) { form = form.copy(peak = it) }
++                    DurationRow("Offset", form.offset) { form = form.copy(offset = it) }
++                    form.problem?.let {
++                        Text(
++                            text = it,
++                            style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant,
++                            modifier = Modifier.padding(vertical = 12.dp)
++                        )
++                    }
++                    Spacer(modifier = Modifier.height(24.dp))
++                }
++            }
++        }
++    }
++}
++
++@Composable
++private fun RouteDropdown(
++    selected: AdministrationRoute,
++    routes: List<AdministrationRoute>,
++    onSelect: (AdministrationRoute) -> Unit
++) {
++    var isExpanded by remember { mutableStateOf(false) }
++    Box {
++        OutlinedButton(onClick = { isExpanded = true }) {
++            Text(selected.displayText)
++        }
++        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
++            routes.forEach { route ->
++                DropdownMenuItem(
++                    text = { Text(route.displayText) },
++                    onClick = {
++                        onSelect(route)
++                        isExpanded = false
++                    }
++                )
++            }
++        }
++    }
++}
++
++@Composable
++private fun NumberField(
++    label: String,
++    value: String,
++    units: String?,
++    modifier: Modifier = Modifier,
++    isError: Boolean = false,
++    onValueChange: (String) -> Unit
++) {
++    OutlinedTextField(
++        value = value,
++        onValueChange = onValueChange,
++        label = { Text(label) },
++        isError = isError,
++        suffix = units?.let { { Text(it) } },
++        singleLine = true,
++        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
++        modifier = modifier
++            .fillMaxWidth()
++            .padding(top = 8.dp)
++    )
++}
++
++@Composable
++private fun DurationRow(
++    title: String,
++    state: DurationFieldState,
++    onChange: (DurationFieldState) -> Unit
++) {
++    Column(modifier = Modifier.padding(top = 12.dp)) {
++        Text(title, style = MaterialTheme.typography.titleSmall)
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            NumberField(
++                label = "min",
++                value = state.min,
++                units = null,
++                modifier = Modifier.weight(1f)
++            ) { onChange(state.copy(min = it)) }
++            Text("-", modifier = Modifier.padding(horizontal = 8.dp))
++            NumberField(
++                label = "max",
++                value = state.max,
++                units = null,
++                modifier = Modifier.weight(1f)
++            ) { onChange(state.copy(max = it)) }
++            Spacer(modifier = Modifier.width(8.dp))
++            DurationUnitsDropdown(state.units) { onChange(state.copy(units = it)) }
++        }
++    }
++}
++
++@Composable
++private fun DurationUnitsDropdown(
++    selected: DurationUnits,
++    onSelect: (DurationUnits) -> Unit
++) {
++    var isExpanded by remember { mutableStateOf(false) }
++    Box(modifier = Modifier.padding(top = 8.dp)) {
++        OutlinedButton(onClick = { isExpanded = true }) {
++            Text(selected.text)
++        }
++        DropdownMenu(expanded = isExpanded, onDismissRequest = { isExpanded = false }) {
++            listOf(DurationUnits.MINUTES, DurationUnits.HOURS).forEach { units ->
++                DropdownMenuItem(
++                    text = { Text(units.text) },
++                    onClick = {
++                        onSelect(units)
++                        isExpanded = false
++                    }
++                )
++            }
++        }
++    }
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt
+index ad0c6b2..b8987de 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt
+@@ -1,23 +1,12 @@
+ /*
+- * Copyright (c) 2022. Isaak Hanimann.
+- * This file is part of PsychonautWiki Journal.
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
+  *
+- * PsychonautWiki Journal is free software: you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation, either version 3 of the License, or (at
+- * your option) any later version.
+- *
+- * PsychonautWiki Journal is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
+- *
+- * You should have received a copy of the GNU General Public License
+- * along with PsychonautWiki Journal.  If not, see https://www.gnu.org/licenses/gpl-3.0.en.html.
++ * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
+ package com.isaakhanimann.journal.ui.tabs.search.custom
+ 
++import androidx.compose.foundation.isSystemInDarkTheme
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.PaddingValues
+@@ -26,46 +15,77 @@ import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.foundation.text.KeyboardActions
+ import androidx.compose.foundation.text.KeyboardOptions
+ import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.Delete
++import androidx.compose.material.icons.filled.Edit
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.FilledIconButton
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.IconButtonDefaults
++import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.OutlinedCard
+ import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Switch
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalFocusManager
+ import androidx.compose.ui.text.input.KeyboardCapitalization
+ import androidx.compose.ui.text.input.KeyboardType
+ import androidx.compose.ui.tooling.preview.Preview
+ import androidx.compose.ui.unit.dp
++import com.isaakhanimann.journal.data.room.experiences.entities.AdaptiveColor
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomRoaInfo
++import com.isaakhanimann.journal.data.substances.AdministrationRoute
++import com.isaakhanimann.journal.ui.tabs.journal.addingestion.time.ColorDialog
+ import com.isaakhanimann.journal.ui.theme.horizontalPadding
+ 
+ @Preview
+ @Composable
+ fun AddOrEditCustomSubstanceContentPreview() {
++    val form = remember {
++        CustomSubstanceFormState().apply {
++            name = "Medication"
++            units = "mg"
++            description = "My medication has a very long description to see how the text fits into the text field."
++        }
++    }
+     AddOrEditCustomSubstanceContent(
+-        name = "Medication",
+-        units = "mg",
+-        description = "My medication has a very long description to see how the text fits into the text field, to make sure it looks good.",
+-        onNameChange = {},
+-        onUnitsChange = {},
+-        onDescriptionChange = {},
+-        padding = PaddingValues(0.dp)
++        padding = PaddingValues(0.dp),
++        form = form,
++        alreadyUsedColors = emptyList()
+     )
+ }
+ 
++// which dose and duration entry the full screen is open for
++private data class RoaDialogState(val index: Int?, val form: RoaFormState)
++
++@OptIn(ExperimentalMaterial3Api::class)
+ @Composable
+ fun AddOrEditCustomSubstanceContent(
+     padding: PaddingValues,
+-    name: String,
+-    onNameChange: (String) -> Unit,
+-    units: String,
+-    onUnitsChange: (String) -> Unit,
+-    description: String,
+-    onDescriptionChange: (String) -> Unit
++    form: CustomSubstanceFormState,
++    alreadyUsedColors: List<AdaptiveColor>,
+ ) {
++    var isShowingColorDialog by remember { mutableStateOf(false) }
++    var roaDialog by remember { mutableStateOf<RoaDialogState?>(null) }
++    val focusManager = LocalFocusManager.current
++    val routesLeft = AdministrationRoute.entries.filter { route -> form.roaInfos.none { it.route == route } }
++
+     Column(
+         modifier = Modifier
+             .padding(padding)
+@@ -73,10 +93,9 @@ fun AddOrEditCustomSubstanceContent(
+             .verticalScroll(rememberScrollState())
+     ) {
+         Spacer(modifier = Modifier.height(5.dp))
+-        val focusManager = LocalFocusManager.current
+         OutlinedTextField(
+-            value = name,
+-            onValueChange = onNameChange,
++            value = form.name,
++            onValueChange = { form.name = it },
+             label = { Text("Name") },
+             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+             keyboardOptions = KeyboardOptions(
+@@ -87,9 +106,9 @@ fun AddOrEditCustomSubstanceContent(
+             modifier = Modifier.fillMaxWidth()
+         )
+         OutlinedTextField(
+-            value = units,
+-            onValueChange = onUnitsChange,
+-            label = { Text("Units") },
++            value = form.units,
++            onValueChange = { form.units = it },
++            label = { Text("Unit") },
+             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+             singleLine = true,
+@@ -99,23 +118,25 @@ fun AddOrEditCustomSubstanceContent(
+             horizontalArrangement = Arrangement.SpaceBetween,
+             modifier = Modifier.fillMaxWidth()
+         ) {
+-            OutlinedButton(onClick = { onUnitsChange("µg") }) {
+-                Text(text = "µg")
+-            }
+-            OutlinedButton(onClick = { onUnitsChange("mg") }) {
+-                Text(text = "mg")
+-            }
+-            OutlinedButton(onClick = { onUnitsChange("g") }) {
+-                Text(text = "g")
+-            }
+-            OutlinedButton(onClick = { onUnitsChange("mL") }) {
+-                Text(text = "mL")
++            listOf("µg", "mg", "g", "mL").forEach { units ->
++                OutlinedButton(onClick = { form.units = units }) {
++                    Text(text = units)
++                }
+             }
+         }
+         OutlinedTextField(
+-            value = description,
+-            onValueChange = onDescriptionChange,
+-            label = { Text("Description") },
++            value = form.pluralUnits,
++            onValueChange = { form.pluralUnits = it },
++            label = { Text("Plural form (optional)") },
++            keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
++            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
++            singleLine = true,
++            modifier = Modifier.fillMaxWidth()
++        )
++        OutlinedTextField(
++            value = form.description,
++            onValueChange = { form.description = it },
++            label = { Text("Note") },
+             keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
+             keyboardOptions = KeyboardOptions(
+                 keyboardType = KeyboardType.Text,
+@@ -123,7 +144,167 @@ fun AddOrEditCustomSubstanceContent(
+             ),
+             modifier = Modifier.fillMaxWidth()
+         )
+-        Spacer(modifier = Modifier.height(5.dp))
+ 
++        SectionTitle("Journal settings")
++        Row(
++            modifier = Modifier.fillMaxWidth(),
++            horizontalArrangement = Arrangement.SpaceBetween,
++            verticalAlignment = Alignment.CenterVertically
++        ) {
++            Text("Color", style = MaterialTheme.typography.bodyLarge)
++            FilledIconButton(
++                onClick = { isShowingColorDialog = true },
++                shape = RoundedCornerShape(12.dp),
++                colors = IconButtonDefaults.filledIconButtonColors(
++                    containerColor = form.color.getComposeColor(isSystemInDarkTheme())
++                ),
++                modifier = Modifier.size(44.dp)
++            ) {
++                Icon(Icons.Default.Edit, contentDescription = "Change color", tint = Color.White)
++            }
++        }
++        Row(
++            modifier = Modifier.fillMaxWidth(),
++            horizontalArrangement = Arrangement.SpaceBetween,
++            verticalAlignment = Alignment.CenterVertically
++        ) {
++            Text("Hide from timeline", style = MaterialTheme.typography.bodyLarge)
++            Switch(
++                checked = form.isHiddenFromTimeline,
++                onCheckedChange = { form.isHiddenFromTimeline = it }
++            )
++        }
++
++        SectionTitle("Dose & Duration")
++        Text(
++            "Ingestions of this custom substance will use this dose and duration info to draw the timeline and the dosage dots.",
++            style = MaterialTheme.typography.bodySmall
++        )
++        form.roaInfos.forEachIndexed { index, info ->
++            RoaInfoCard(
++                info = info,
++                units = form.units,
++                onClick = { roaDialog = RoaDialogState(index, RoaFormState.from(info)) },
++                onDelete = { form.roaInfos.removeAt(index) }
++            )
++        }
++        OutlinedButton(
++            enabled = routesLeft.isNotEmpty(),
++            onClick = {
++                roaDialog = RoaDialogState(null, RoaFormState(route = routesLeft.first()))
++            },
++            modifier = Modifier.padding(top = 8.dp)
++        ) {
++            Text("Add dose & duration")
++        }
++
++        SectionTitle("Tolerance")
++        OutlinedTextField(
++            value = form.halfTolerance,
++            onValueChange = { form.halfTolerance = it },
++            label = { Text("Half tolerance in days") },
++            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
++            singleLine = true,
++            modifier = Modifier.fillMaxWidth()
++        )
++        OutlinedTextField(
++            value = form.zeroTolerance,
++            onValueChange = { form.zeroTolerance = it },
++            label = { Text("Zero tolerance in days") },
++            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
++            singleLine = true,
++            modifier = Modifier
++                .fillMaxWidth()
++                .padding(top = 8.dp)
++        )
++        Text(
++            text = form.toleranceError
++                ?: "Half tolerance is the time after ingestion when tolerance has faded by half. Zero tolerance is when tolerance has fully faded.",
++            style = MaterialTheme.typography.bodySmall,
++            color = if (form.toleranceError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
++            modifier = Modifier.padding(top = 4.dp)
++        )
++        // room for the done button
++        Spacer(modifier = Modifier.height(96.dp))
++    }
++
++    if (isShowingColorDialog) {
++        ColorDialog(
++            dismiss = { isShowingColorDialog = false },
++            onChangeOfColor = {
++                form.color = it
++                isShowingColorDialog = false
++            },
++            alreadyUsedColors = alreadyUsedColors,
++            otherColors = AdaptiveColor.entries.filter { it !in alreadyUsedColors },
++            selectedColor = form.color
++        )
++    }
++
++    roaDialog?.let { dialog ->
++        val editedRoute = dialog.index?.let { form.roaInfos.getOrNull(it)?.route }
++        AddDoseAndDurationDialog(
++            initial = dialog.form,
++            isEditing = dialog.index != null,
++            selectableRoutes = AdministrationRoute.entries.filter { it == editedRoute || it in routesLeft },
++            units = form.units,
++            onDismiss = { roaDialog = null },
++            onSave = { info ->
++                if (dialog.index == null) {
++                    form.roaInfos.add(info)
++                } else {
++                    form.roaInfos[dialog.index] = info
++                }
++                roaDialog = null
++            }
++        )
++    }
++}
++
++@Composable
++private fun SectionTitle(text: String) {
++    Text(
++        text = text,
++        style = MaterialTheme.typography.titleMedium,
++        modifier = Modifier.padding(top = 24.dp, bottom = 8.dp)
++    )
++}
++
++@Composable
++private fun RoaInfoCard(
++    info: CustomRoaInfo,
++    units: String,
++    onClick: () -> Unit,
++    onDelete: () -> Unit
++) {
++    OutlinedCard(
++        onClick = onClick,
++        modifier = Modifier
++            .fillMaxWidth()
++            .padding(top = 8.dp)
++    ) {
++        Row(
++            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
++            verticalAlignment = Alignment.CenterVertically
++        ) {
++            Column(modifier = Modifier.weight(1f)) {
++                Text(info.route.displayText, style = MaterialTheme.typography.titleSmall)
++                val doses = listOf(info.lightMin, info.commonMin, info.strongMin, info.heavyMin)
++                    .filterNotNull()
++                    .joinToString(" / ") { formatNumber(it) }
++                Text(
++                    text = buildString {
++                        append(doses)
++                        append(" ")
++                        append(units)
++                        if (info.hasDuration) append(" · with durations")
++                    },
++                    style = MaterialTheme.typography.bodySmall
++                )
++            }
++            IconButton(onClick = onDelete) {
++                Icon(Icons.Default.Delete, contentDescription = "Remove ${info.route.displayText}")
++            }
++        }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomRoaForm.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomRoaForm.kt
+new file mode 100644
+index 0000000..20c16c5
+--- /dev/null
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomRoaForm.kt
+@@ -0,0 +1,149 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.ui.tabs.search.custom
++
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomDurationRange
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomRoaInfo
++import com.isaakhanimann.journal.data.substances.AdministrationRoute
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationUnits
++
++// the text the user typed for one duration range
++data class DurationFieldState(
++    val min: String = "",
++    val max: String = "",
++    val units: DurationUnits
++) {
++    val isEmpty get() = min.isBlank() && max.isBlank()
++}
++
++// a non-negative number; a decimal comma works as well as a decimal point
++fun parseNumber(text: String): Double? =
++    text.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
++
++// 3.0 shows as 3 so that the text fields look the way the user would type it
++fun formatNumber(value: Double): String =
++    if (value % 1.0 == 0.0 && value < 1e15) value.toLong().toString() else value.toString()
++
++fun formatNumber(value: Float): String =
++    if (value % 1f == 0f && value < 1e7f) value.toLong().toString() else value.toString()
++
++// the form of the "Add dose & duration" screen: everything is text until it is checked
++data class RoaFormState(
++    val route: AdministrationRoute = AdministrationRoute.ORAL,
++    val threshold: String = "",
++    val commonMin: String = "",
++    val strongMin: String = "",
++    val heavyMin: String = "",
++    val onset: DurationFieldState = DurationFieldState(units = DurationUnits.MINUTES),
++    val comeup: DurationFieldState = DurationFieldState(units = DurationUnits.MINUTES),
++    val peak: DurationFieldState = DurationFieldState(units = DurationUnits.HOURS),
++    val offset: DurationFieldState = DurationFieldState(units = DurationUnits.HOURS),
++) {
++    private val doseTexts get() = listOf(threshold, commonMin, strongMin, heavyMin)
++    private val stages get() = listOf(onset, comeup, peak, offset)
++
++    // what is wrong with the form, or null if it can be saved
++    val problem: String?
++        get() = doseProblem ?: durationProblem
++
++    val isValid get() = problem == null
++
++    private val doseProblem: String?
++        get() {
++            if (doseTexts.any { it.isBlank() }) return "Fill in all four dose limits."
++            val doses = doseTexts.map { parseNumber(it) }
++            if (doses.any { it == null || it <= 0 }) return "Dose limits must be numbers above zero."
++            val values = doses.filterNotNull()
++            if (values.zipWithNext().any { (a, b) -> a >= b }) {
++                return "Each dose limit must be higher than the one before it."
++            }
++            return null
++        }
++
++    private val durationProblem: String?
++        get() {
++            if (stages.all { it.isEmpty }) return null
++            if (stages.any { it.min.isBlank() || it.max.isBlank() }) {
++                return "Complete every duration range, or leave them all empty."
++            }
++            val ranges = stages.map { parseNumber(it.min) to parseNumber(it.max) }
++            if (ranges.any { it.first == null || it.second == null }) {
++                return "Durations must be numbers."
++            }
++            if (ranges.any { (min, max) -> min!! > max!! }) {
++                return "In every duration range the minimum can't be higher than the maximum."
++            }
++            return null
++        }
++
++    // null if the form isn't valid
++    fun toInfo(): CustomRoaInfo? {
++        if (!isValid) return null
++        val doses = doseTexts.map { parseNumber(it) }
++        val ranges = if (stages.all { it.isEmpty }) {
++            List(4) { null }
++        } else {
++            stages.map {
++                CustomDurationRange(
++                    min = parseNumber(it.min)!!.toFloat(),
++                    max = parseNumber(it.max)!!.toFloat(),
++                    units = it.units
++                )
++            }
++        }
++        return CustomRoaInfo(
++            route = route,
++            lightMin = doses[0],
++            commonMin = doses[1],
++            strongMin = doses[2],
++            heavyMin = doses[3],
++            onset = ranges[0],
++            comeup = ranges[1],
++            peak = ranges[2],
++            offset = ranges[3]
++        )
++    }
++
++    companion object {
++        fun from(info: CustomRoaInfo): RoaFormState {
++            fun field(range: CustomDurationRange?, defaultUnits: DurationUnits) =
++                if (range == null) {
++                    DurationFieldState(units = defaultUnits)
++                } else {
++                    DurationFieldState(formatNumber(range.min), formatNumber(range.max), range.units)
++                }
++            return RoaFormState(
++                route = info.route,
++                threshold = info.lightMin?.let { formatNumber(it) } ?: "",
++                commonMin = info.commonMin?.let { formatNumber(it) } ?: "",
++                strongMin = info.strongMin?.let { formatNumber(it) } ?: "",
++                heavyMin = info.heavyMin?.let { formatNumber(it) } ?: "",
++                onset = field(info.onset, DurationUnits.MINUTES),
++                comeup = field(info.comeup, DurationUnits.MINUTES),
++                peak = field(info.peak, DurationUnits.HOURS),
++                offset = field(info.offset, DurationUnits.HOURS),
++            )
++        }
++    }
++}
++
++// the tolerance fields of a custom substance: both empty, or both days with half shorter than zero
++fun toleranceProblem(half: String, zero: String): String? {
++    if (half.isBlank() && zero.isBlank()) return null
++    if (half.isBlank() || zero.isBlank()) return "Fill in both tolerance fields, or leave both empty."
++    val halfDays = parseNumber(half)
++    val zeroDays = parseNumber(zero)
++    if (halfDays == null || zeroDays == null || halfDays <= 0 || zeroDays <= 0) {
++        return "Tolerance must be a number of days above zero."
++    }
++    if (halfDays >= zeroDays) return "Half tolerance must be shorter than zero tolerance."
++    return null
++}
++
++// e.g. "1 day" or "2.5 days": the format of PsychonautWiki's tolerance text, which the app already parses
++fun daysText(days: Float): String =
++    if (days == 1f) "1 day" else "${formatNumber(days)} days"
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstanceFormState.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstanceFormState.kt
+new file mode 100644
+index 0000000..0669733
+--- /dev/null
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstanceFormState.kt
+@@ -0,0 +1,66 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.ui.tabs.search.custom
++
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateListOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import com.isaakhanimann.journal.data.room.experiences.entities.AdaptiveColor
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomRoaInfo
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomSubstance
++import com.isaakhanimann.journal.data.room.experiences.entities.SubstanceCompanion
++
++// everything the add and the edit screen of a custom substance let the user change
++class CustomSubstanceFormState {
++    var name by mutableStateOf("")
++    var units by mutableStateOf("")
++    var pluralUnits by mutableStateOf("")
++    var description by mutableStateOf("")
++    var color: AdaptiveColor by mutableStateOf(AdaptiveColor.BLUE)
++    var isHiddenFromTimeline by mutableStateOf(false)
++    var halfTolerance by mutableStateOf("")
++    var zeroTolerance by mutableStateOf("")
++    val roaInfos = mutableStateListOf<CustomRoaInfo>()
++
++    val toleranceError: String? get() = toleranceProblem(halfTolerance, zeroTolerance)
++
++    val isValid: Boolean
++        get() = name.isNotBlank() && units.isNotBlank() && toleranceError == null
++
++    fun fill(customSubstance: CustomSubstance, companion: SubstanceCompanion?) {
++        name = customSubstance.name
++        units = customSubstance.units
++        pluralUnits = customSubstance.pluralUnits
++        description = customSubstance.description
++        halfTolerance = customSubstance.halfToleranceInDays?.let { formatNumber(it) } ?: ""
++        zeroTolerance = customSubstance.zeroToleranceInDays?.let { formatNumber(it) } ?: ""
++        roaInfos.clear()
++        roaInfos.addAll(customSubstance.roaInfos)
++        if (companion != null) {
++            color = companion.color
++            isHiddenFromTimeline = !companion.isPartOfTimeline
++        }
++    }
++
++    fun toCustomSubstance(id: Int = 0) = CustomSubstance(
++        id = id,
++        name = name,
++        units = units,
++        description = description,
++        pluralUnits = pluralUnits,
++        roaInfos = roaInfos.toList(),
++        halfToleranceInDays = parseNumber(halfTolerance)?.toFloat(),
++        zeroToleranceInDays = parseNumber(zeroTolerance)?.toFloat()
++    )
++
++    fun toCompanion() = SubstanceCompanion(
++        substanceName = name,
++        color = color,
++        isPartOfTimeline = !isHiddenFromTimeline
++    )
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt
+index c80b619..8bded3a 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt
+@@ -107,12 +107,8 @@ fun EditCustomSubstanceScreen(
+     ) { padding ->
+         AddOrEditCustomSubstanceContent(
+             padding = padding,
+-            name = viewModel.name,
+-            units = viewModel.units,
+-            description = viewModel.description,
+-            onNameChange = { viewModel.name = it },
+-            onUnitsChange = { viewModel.units = it },
+-            onDescriptionChange = { viewModel.description = it }
++            form = viewModel.form,
++            alreadyUsedColors = viewModel.alreadyUsedColors
+         )
+     }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt
+index f48e9d7..5cae49f 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt
+@@ -1,19 +1,7 @@
+ /*
+- * Copyright (c) 2022. Isaak Hanimann.
+- * This file is part of PsychonautWiki Journal.
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
+  *
+- * PsychonautWiki Journal is free software: you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation, either version 3 of the License, or (at
+- * your option) any later version.
+- *
+- * PsychonautWiki Journal is distributed in the hope that it will be useful,
+- * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
+- *
+- * You should have received a copy of the GNU General Public License
+- * along with PsychonautWiki Journal.  If not, see https://www.gnu.org/licenses/gpl-3.0.en.html.
++ * SPDX-License-Identifier: GPL-3.0-or-later
+  */
+ 
+ package com.isaakhanimann.journal.ui.tabs.search.custom
+@@ -26,8 +14,9 @@ import androidx.lifecycle.ViewModel
+ import androidx.lifecycle.viewModelScope
+ import androidx.navigation.toRoute
+ import com.isaakhanimann.journal.data.room.experiences.ExperienceRepository
+-import com.isaakhanimann.journal.data.room.experiences.entities.CustomSubstance
++import com.isaakhanimann.journal.data.room.experiences.entities.AdaptiveColor
+ import com.isaakhanimann.journal.ui.main.navigation.graphs.EditCustomSubstanceRoute
++import com.isaakhanimann.journal.ui.tabs.settings.colors.newCompanion
+ import dagger.hilt.android.lifecycle.HiltViewModel
+ import kotlinx.coroutines.flow.firstOrNull
+ import kotlinx.coroutines.launch
+@@ -40,11 +29,13 @@ class EditCustomSubstanceViewModel @Inject constructor(
+ ) : ViewModel() {
+ 
+     var id = 0
+-    var name by mutableStateOf("")
+-    var units by mutableStateOf("")
+-    var description by mutableStateOf("")
++    val form = CustomSubstanceFormState()
++
++    // the colors other substances use, to help picking a different one
++    var alreadyUsedColors by mutableStateOf<List<AdaptiveColor>>(emptyList())
++        private set
+ 
+-    val isValid get() = name.isNotBlank() && units.isNotBlank()
++    val isValid get() = form.isValid
+ 
+     init {
+         val editCustomSubstanceRoute = state.toRoute<EditCustomSubstanceRoute>()
+@@ -52,28 +43,29 @@ class EditCustomSubstanceViewModel @Inject constructor(
+         viewModelScope.launch {
+             val customSubstance =
+                 experienceRepo.getCustomSubstanceFlow(customSubstanceId).firstOrNull() ?: return@launch
++            val companions = experienceRepo.getAllSubstanceCompanions()
++            val companion = companions.firstOrNull { it.substanceName == customSubstance.name }
+             id = customSubstanceId
+-            name = customSubstance.name
+-            units = customSubstance.units
+-            description = customSubstance.description
++            form.fill(customSubstance, companion)
++            if (companion == null) {
++                form.color = newCompanion(substanceName = "", configured = companions).color
++            }
++            alreadyUsedColors = companions
++                .filter { it.substanceName != customSubstance.name }
++                .map { it.color }
+         }
+     }
+ 
+     fun onDoneTap() {
+         viewModelScope.launch {
+-            val customSubstance = CustomSubstance(
+-                id,
+-                name,
+-                units,
+-                description
+-            )
+-            experienceRepo.insert(customSubstance)
++            experienceRepo.insert(form.toCustomSubstance(id))
++            experienceRepo.insert(form.toCompanion())
+         }
+     }
+ 
+     fun deleteCustomSubstance() {
+         viewModelScope.launch {
+-            experienceRepo.delete(CustomSubstance(id, name, units, description))
++            experienceRepo.delete(form.toCustomSubstance(id))
+         }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/widget/WidgetUpdater.kt b/app/src/main/java/com/isaakhanimann/journal/ui/widget/WidgetUpdater.kt
+index fb7d08b..31e2336 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/widget/WidgetUpdater.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/widget/WidgetUpdater.kt
+@@ -155,7 +155,7 @@ class WidgetUpdater @Inject constructor(
+             val experience = experienceRepo.getExperience(experienceId) ?: continue
+             val candidate = WidgetCandidate(
+                 experience,
+-                myEffectLines(experienceRepo.getIngestionsWithCompanions(experienceId), substanceRepo)
++                myEffectLines(experienceRepo.getIngestionsWithCompanions(experienceId), substanceRepo, experienceRepo.getAllCustomSubstances())
+             )
+             if (chooseWidgetExperience(listOf(candidate), settings, now) != null) {
+                 chosen = candidate
+diff --git a/app/src/test/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomRoaFormTest.kt b/app/src/test/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomRoaFormTest.kt
+new file mode 100644
+index 0000000..e379f4c
+--- /dev/null
++++ b/app/src/test/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomRoaFormTest.kt
+@@ -0,0 +1,133 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.ui.tabs.search.custom
++
++import com.isaakhanimann.journal.data.substances.AdministrationRoute
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationUnits
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class CustomRoaFormTest {
++    private val doseOnly = RoaFormState(
++        route = AdministrationRoute.INSUFFLATED,
++        threshold = "5", commonMin = "10", strongMin = "20", heavyMin = "40"
++    )
++
++    private fun withDurations(form: RoaFormState = doseOnly) = form.copy(
++        onset = DurationFieldState("10", "20", DurationUnits.MINUTES),
++        comeup = DurationFieldState("20", "40", DurationUnits.MINUTES),
++        peak = DurationFieldState("1", "2", DurationUnits.HOURS),
++        offset = DurationFieldState("2", "3", DurationUnits.HOURS),
++    )
++
++    @Test
++    fun anEmptyFormIsNotValid() {
++        assertFalse(RoaFormState().isValid)
++        assertNull(RoaFormState().toInfo())
++    }
++
++    @Test
++    fun doseOnlyIsValidAndHasNoDurations() {
++        val info = doseOnly.toInfo()
++        assertNotNull(info)
++        assertEquals(5.0, info!!.lightMin!!, 0.0)
++        assertEquals(40.0, info.heavyMin!!, 0.0)
++        assertNull(info.toRoaDuration())
++        assertEquals(AdministrationRoute.INSUFFLATED, info.route)
++    }
++
++    @Test
++    fun allFourDoseLimitsAreRequired() {
++        assertFalse(doseOnly.copy(heavyMin = "").isValid)
++        assertEquals("Fill in all four dose limits.", doseOnly.copy(threshold = " ").problem)
++    }
++
++    @Test
++    fun doseLimitsMustIncrease() {
++        assertFalse(doseOnly.copy(commonMin = "5").isValid)
++        assertFalse(doseOnly.copy(strongMin = "10").isValid)
++        assertFalse(doseOnly.copy(heavyMin = "15").isValid)
++    }
++
++    @Test
++    fun doseLimitsMustBeNumbersAboveZero() {
++        assertFalse(doseOnly.copy(threshold = "abc").isValid)
++        assertFalse(doseOnly.copy(threshold = "0").isValid)
++        assertFalse(doseOnly.copy(threshold = "-1").isValid)
++    }
++
++    @Test
++    fun aDecimalCommaWorks() {
++        val info = doseOnly.copy(threshold = "2,5").toInfo()
++        assertEquals(2.5, info!!.lightMin!!, 0.0)
++    }
++
++    @Test
++    fun partialDurationsAreNotValid() {
++        val partial = doseOnly.copy(onset = DurationFieldState("10", "20", DurationUnits.MINUTES))
++        assertFalse(partial.isValid)
++        val missingMax = withDurations().copy(peak = DurationFieldState("1", "", DurationUnits.HOURS))
++        assertFalse(missingMax.isValid)
++    }
++
++    @Test
++    fun completeDurationsAreValidAndReachTheTimeline() {
++        val info = withDurations().toInfo()
++        assertNotNull(info)
++        val duration = info!!.toRoaDuration()
++        assertNotNull(duration)
++        assertEquals(10f, duration!!.onset!!.min!!, 0f)
++        assertEquals(DurationUnits.HOURS, duration.offset!!.units)
++        assertNull(duration.total)
++    }
++
++    @Test
++    fun aMinimumAboveTheMaximumIsNotValid() {
++        assertFalse(withDurations().copy(peak = DurationFieldState("3", "2", DurationUnits.HOURS)).isValid)
++    }
++
++    @Test
++    fun editingGivesBackWhatWasSaved() {
++        val info = withDurations().toInfo()!!
++        val form = RoaFormState.from(info)
++        assertEquals("5", form.threshold)
++        assertEquals("10", form.onset.min)
++        assertEquals(DurationUnits.HOURS, form.peak.units)
++        assertEquals(info, form.toInfo())
++    }
++
++    @Test
++    fun doseLimitsClassifyDoses() {
++        val roaDose = doseOnly.toInfo()!!.toRoaDose("mg")!!
++        assertEquals(2, roaDose.getNumDots(12.0, "mg"))
++        assertEquals(0, roaDose.getNumDots(1.0, "mg"))
++        assertNull(roaDose.getNumDots(12.0, "g"))
++    }
++
++    @Test
++    fun toleranceIsBothOrNone() {
++        assertNull(toleranceProblem("", ""))
++        assertNull(toleranceProblem("3", "7"))
++        assertNotNull(toleranceProblem("3", ""))
++        assertNotNull(toleranceProblem("", "7"))
++        assertNotNull(toleranceProblem("7", "3"))
++        assertNotNull(toleranceProblem("0", "3"))
++        assertNotNull(toleranceProblem("x", "3"))
++    }
++
++    @Test
++    fun toleranceTextMatchesTheFormatTheAppParses() {
++        assertEquals("1 day", daysText(1f))
++        assertEquals("3 days", daysText(3f))
++        assertEquals("2.5 days", daysText(2.5f))
++        assertTrue(Regex("""\d+(\.\d+)?\s*days?""").matches(daysText(7f)))
++    }
++}

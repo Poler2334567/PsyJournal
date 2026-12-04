@@ -1,0 +1,533 @@
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt
+index 76de4e7..e966537 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceAndContinueScreen.kt
+@@ -51,8 +51,10 @@ fun AddCustomSubstanceAndContinueScreen(
+                 ExtendedFloatingActionButton(
+                     modifier = Modifier.imePadding(),
+                     onClick = {
+-                        viewModel.addCustomSubstance {
+-                            navigateToChooseRoa(it)
++                        if (!viewModel.prefillIfEmpty()) {
++                            viewModel.addCustomSubstance {
++                                navigateToChooseRoa(it)
++                            }
+                         }
+                     },
+                     icon = {
+@@ -69,7 +71,8 @@ fun AddCustomSubstanceAndContinueScreen(
+         AddOrEditCustomSubstanceContent(
+             padding = padding,
+             form = viewModel.form,
+-            alreadyUsedColors = viewModel.alreadyUsedColors
++            alreadyUsedColors = viewModel.alreadyUsedColors,
++            onLookUp = { viewModel.lookUpInBuiltInData() }
+         )
+     }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt
+index 5d8a7bb..7dc6933 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceScreen.kt
+@@ -53,8 +53,10 @@ fun AddCustomSubstanceScreen(
+                 ExtendedFloatingActionButton(
+                     modifier = Modifier.imePadding(),
+                     onClick = {
+-                        viewModel.addCustomSubstance {
+-                            navigateBack()
++                        if (!viewModel.prefillIfEmpty()) {
++                            viewModel.addCustomSubstance {
++                                navigateBack()
++                            }
+                         }
+                     },
+                     icon = {
+@@ -71,7 +73,8 @@ fun AddCustomSubstanceScreen(
+         AddOrEditCustomSubstanceContent(
+             padding = padding,
+             form = viewModel.form,
+-            alreadyUsedColors = viewModel.alreadyUsedColors
++            alreadyUsedColors = viewModel.alreadyUsedColors,
++            onLookUp = { viewModel.lookUpInBuiltInData() }
+         )
+     }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt
+index 664e638..1ebfc69 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddCustomSubstanceViewModel.kt
+@@ -15,6 +15,7 @@ import com.isaakhanimann.journal.data.room.experiences.ExperienceRepository
+ import com.isaakhanimann.journal.data.room.experiences.entities.AdaptiveColor
+ import com.isaakhanimann.journal.ui.tabs.settings.colors.newCompanion
+ import com.isaakhanimann.journal.ui.utils.SaveGuard
++import com.isaakhanimann.journal.data.substances.repositories.SubstanceRepository
+ import dagger.hilt.android.lifecycle.HiltViewModel
+ import kotlinx.coroutines.launch
+ import javax.inject.Inject
+@@ -22,6 +23,7 @@ import javax.inject.Inject
+ @HiltViewModel
+ class AddCustomSubstanceViewModel @Inject constructor(
+     val experienceRepo: ExperienceRepository,
++    private val substanceRepo: SubstanceRepository,
+ ) : ViewModel() {
+ 
+     val form = CustomSubstanceFormState()
+@@ -32,6 +34,13 @@ class AddCustomSubstanceViewModel @Inject constructor(
+ 
+     val isValid get() = form.isValid
+ 
++    fun lookUpInBuiltInData() {
++        form.prefillFromBuiltInData(substanceRepo.getAllSubstances())
++    }
++
++    // true if it filled in doses and durations, which the person should check before saving
++    fun prefillIfEmpty(): Boolean = form.prefillIfEmpty(substanceRepo.getAllSubstances())
++
+     val saveGuard = SaveGuard(viewModelScope)
+ 
+     init {
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt
+index b8987de..ad8ec60 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/AddOrEditCustomSubstanceContent.kt
+@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
+ import androidx.compose.material3.Switch
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+@@ -80,19 +81,34 @@ fun AddOrEditCustomSubstanceContent(
+     padding: PaddingValues,
+     form: CustomSubstanceFormState,
+     alreadyUsedColors: List<AdaptiveColor>,
++    onLookUp: () -> Unit = {},
+ ) {
+     var isShowingColorDialog by remember { mutableStateOf(false) }
+     var roaDialog by remember { mutableStateOf<RoaDialogState?>(null) }
+     val focusManager = LocalFocusManager.current
++    val scrollState = rememberScrollState()
++    // the notice sits at the top, so bring it into view when it appears
++    LaunchedEffect(form.notice) {
++        if (form.notice != null) scrollState.animateScrollTo(0)
++    }
+     val routesLeft = AdministrationRoute.entries.filter { route -> form.roaInfos.none { it.route == route } }
+ 
+     Column(
+         modifier = Modifier
+             .padding(padding)
+             .padding(horizontal = horizontalPadding)
+-            .verticalScroll(rememberScrollState())
++            .verticalScroll(scrollState)
+     ) {
+         Spacer(modifier = Modifier.height(5.dp))
++        form.notice?.let { notice ->
++            OutlinedCard(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
++                Text(
++                    text = notice,
++                    style = MaterialTheme.typography.bodyMedium,
++                    modifier = Modifier.padding(12.dp)
++                )
++            }
++        }
+         OutlinedTextField(
+             value = form.name,
+             onValueChange = { form.name = it },
+@@ -188,6 +204,14 @@ fun AddOrEditCustomSubstanceContent(
+                 onDelete = { form.roaInfos.removeAt(index) }
+             )
+         }
++        if (form.roaInfos.isEmpty() && form.name.isNotBlank()) {
++            OutlinedButton(
++                onClick = onLookUp,
++                modifier = Modifier.padding(top = 8.dp)
++            ) {
++                Text("Fill in from PsychonautWiki data")
++            }
++        }
+         OutlinedButton(
+             enabled = routesLeft.isNotEmpty(),
+             onClick = {
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstanceFormState.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstanceFormState.kt
+index 0669733..43de745 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstanceFormState.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstanceFormState.kt
+@@ -14,6 +14,7 @@ import com.isaakhanimann.journal.data.room.experiences.entities.AdaptiveColor
+ import com.isaakhanimann.journal.data.room.experiences.entities.CustomRoaInfo
+ import com.isaakhanimann.journal.data.room.experiences.entities.CustomSubstance
+ import com.isaakhanimann.journal.data.room.experiences.entities.SubstanceCompanion
++import com.isaakhanimann.journal.data.substances.classes.Substance
+ 
+ // everything the add and the edit screen of a custom substance let the user change
+ class CustomSubstanceFormState {
+@@ -27,6 +28,12 @@ class CustomSubstanceFormState {
+     var zeroTolerance by mutableStateOf("")
+     val roaInfos = mutableStateListOf<CustomRoaInfo>()
+ 
++    // tells the person what was filled in from the built-in data, shown at the top of the form
++    var notice by mutableStateOf<String?>(null)
++
++    // the doses and durations are only filled in on their own once, so a second tap on done saves
++    var hasTriedPrefill = false
++
+     val toleranceError: String? get() = toleranceProblem(halfTolerance, zeroTolerance)
+ 
+     val isValid: Boolean
+@@ -63,4 +70,30 @@ class CustomSubstanceFormState {
+         color = color,
+         isPartOfTimeline = !isHiddenFromTimeline
+     )
++
++    // fills in the doses and durations from the built-in PsychonautWiki data, if it knows the name.
++    // Returns true if it filled something in.
++    fun prefillFromBuiltInData(substances: List<Substance>): Boolean {
++        val found = findSubstanceByName(name, substances)
++        val result = found?.let { prefillFrom(it, currentUnits = units) }
++        if (result == null) {
++            notice = if (name.isBlank()) null else "Nothing found for \"${name.trim()}\" in the built-in PsychonautWiki data."
++            return false
++        }
++        if (result.units != null) units = result.units
++        roaInfos.clear()
++        roaInfos.addAll(result.roaInfos)
++        notice = "Filled in from the PsychonautWiki data for ${result.substanceName}. Check the values before you rely on them."
++        return true
++    }
++
++    // for the add screens: when nothing was filled in yet, try the built-in data once before saving.
++    // Returns true if it filled something in, then the person should check it and tap done again.
++    fun prefillIfEmpty(substances: List<Substance>): Boolean {
++        if (roaInfos.isNotEmpty() || hasTriedPrefill) return false
++        hasTriedPrefill = true
++        val found = findSubstanceByName(name, substances)
++        if (found == null || prefillFrom(found, units) == null) return false
++        return prefillFromBuiltInData(substances)
++    }
+ }
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstancePrefill.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstancePrefill.kt
+new file mode 100644
+index 0000000..be32761
+--- /dev/null
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstancePrefill.kt
+@@ -0,0 +1,106 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.ui.tabs.search.custom
++
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomDurationRange
++import com.isaakhanimann.journal.data.room.experiences.entities.CustomRoaInfo
++import com.isaakhanimann.journal.data.substances.classes.Substance
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationRange
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationUnits
++import com.isaakhanimann.journal.data.substances.classes.roa.Roa
++import java.math.BigDecimal
++import java.math.MathContext
++import kotlin.math.roundToInt
++
++// the doses and durations of a PsychonautWiki substance, ready for the custom substance form
++data class PrefillResult(
++    val substanceName: String,
++    // set when the form had no units yet
++    val units: String?,
++    val roaInfos: List<CustomRoaInfo>
++)
++
++// the substance whose name or common name is the typed name, ignoring case; the real name wins
++fun findSubstanceByName(typedName: String, substances: List<Substance>): Substance? {
++    val wanted = typedName.trim()
++    if (wanted.isEmpty()) return null
++    return substances.firstOrNull { it.name.equals(wanted, ignoreCase = true) }
++        ?: substances.firstOrNull { substance -> substance.commonNames.any { it.equals(wanted, ignoreCase = true) } }
++}
++
++// null if the substance has nothing the form can use
++fun prefillFrom(substance: Substance, currentUnits: String): PrefillResult? {
++    val pwUnits = substance.roas.firstNotNullOfOrNull { it.roaDose?.units }
++    val targetUnits = currentUnits.trim().ifEmpty { pwUnits }
++    val infos = substance.roas.mapNotNull { roaInfoFrom(it, targetUnits) }
++    if (infos.isEmpty()) return null
++    return PrefillResult(
++        substanceName = substance.name,
++        units = if (currentUnits.isBlank()) targetUnits else null,
++        roaInfos = infos
++    )
++}
++
++// the dose limits only come along if all four exist and can be put into the target units;
++// the durations only if all four ranges exist. A route with neither is left out.
++fun roaInfoFrom(roa: Roa, targetUnits: String?): CustomRoaInfo? {
++    val dose = roa.roaDose
++    var limits: List<Double>? = null
++    if (dose != null && targetUnits != null) {
++        val converted = listOf(dose.lightMin, dose.commonMin, dose.strongMin, dose.heavyMin).map {
++            it?.let { value -> convertDose(value, from = dose.units, to = targetUnits) }
++        }
++        if (converted.all { it != null && it > 0 } && converted.filterNotNull().zipWithNext().all { (a, b) -> a < b }) {
++            limits = converted.filterNotNull()
++        }
++    }
++    val duration = roa.roaDuration
++    val ranges = duration?.let {
++        listOf(it.onset, it.comeup, it.peak, it.offset).map { range -> range?.toCustomRange() }
++    }
++    val completeRanges = ranges?.takeIf { list -> list.all { it != null } }
++    if (limits == null && completeRanges == null) return null
++    return CustomRoaInfo(
++        route = roa.route,
++        lightMin = limits?.get(0),
++        commonMin = limits?.get(1),
++        strongMin = limits?.get(2),
++        heavyMin = limits?.get(3),
++        onset = completeRanges?.get(0),
++        comeup = completeRanges?.get(1),
++        peak = completeRanges?.get(2),
++        offset = completeRanges?.get(3)
++    )
++}
++
++private val microgramsPerUnit = mapOf("µg" to 1.0, "mg" to 1000.0, "g" to 1_000_000.0)
++
++// null if the units can't be converted into each other, e.g. mg and mL
++fun convertDose(value: Double, from: String, to: String): Double? {
++    if (from == to) return value
++    val fromFactor = microgramsPerUnit[from] ?: return null
++    val toFactor = microgramsPerUnit[to] ?: return null
++    val converted = value * fromFactor / toFactor
++    // 0.1 mg is 100 µg, not 100.00000000000001
++    return BigDecimal(converted.toString()).round(MathContext(12)).toDouble()
++}
++
++// the form offers minutes and hours, so seconds become minutes and days become hours
++private fun DurationRange.toCustomRange(): CustomDurationRange? {
++    val min = min ?: return null
++    val max = max ?: return null
++    val units = units ?: return null
++    if (min < 0 || max < min) return null
++    val (factor, target) = when (units) {
++        DurationUnits.SECONDS -> 1f / 60f to DurationUnits.MINUTES
++        DurationUnits.MINUTES -> 1f to DurationUnits.MINUTES
++        DurationUnits.HOURS -> 1f to DurationUnits.HOURS
++        DurationUnits.DAYS -> 24f to DurationUnits.HOURS
++    }
++    fun tidy(value: Float) = (value * factor * 100).roundToInt() / 100f
++    return CustomDurationRange(min = tidy(min), max = tidy(max), units = target)
++}
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt
+index 8bded3a..75c26ff 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceScreen.kt
+@@ -108,7 +108,8 @@ fun EditCustomSubstanceScreen(
+         AddOrEditCustomSubstanceContent(
+             padding = padding,
+             form = viewModel.form,
+-            alreadyUsedColors = viewModel.alreadyUsedColors
++            alreadyUsedColors = viewModel.alreadyUsedColors,
++            onLookUp = { viewModel.lookUpInBuiltInData() }
+         )
+     }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt
+index 5cae49f..c546b1b 100644
+--- a/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt
++++ b/app/src/main/java/com/isaakhanimann/journal/ui/tabs/search/custom/EditCustomSubstanceViewModel.kt
+@@ -17,6 +17,7 @@ import com.isaakhanimann.journal.data.room.experiences.ExperienceRepository
+ import com.isaakhanimann.journal.data.room.experiences.entities.AdaptiveColor
+ import com.isaakhanimann.journal.ui.main.navigation.graphs.EditCustomSubstanceRoute
+ import com.isaakhanimann.journal.ui.tabs.settings.colors.newCompanion
++import com.isaakhanimann.journal.data.substances.repositories.SubstanceRepository
+ import dagger.hilt.android.lifecycle.HiltViewModel
+ import kotlinx.coroutines.flow.firstOrNull
+ import kotlinx.coroutines.launch
+@@ -25,6 +26,7 @@ import javax.inject.Inject
+ @HiltViewModel
+ class EditCustomSubstanceViewModel @Inject constructor(
+     val experienceRepo: ExperienceRepository,
++    private val substanceRepo: SubstanceRepository,
+     state: SavedStateHandle
+ ) : ViewModel() {
+ 
+@@ -37,6 +39,10 @@ class EditCustomSubstanceViewModel @Inject constructor(
+ 
+     val isValid get() = form.isValid
+ 
++    fun lookUpInBuiltInData() {
++        form.prefillFromBuiltInData(substanceRepo.getAllSubstances())
++    }
++
+     init {
+         val editCustomSubstanceRoute = state.toRoute<EditCustomSubstanceRoute>()
+         val customSubstanceId = editCustomSubstanceRoute.customSubstanceId
+diff --git a/app/src/test/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstancePrefillTest.kt b/app/src/test/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstancePrefillTest.kt
+new file mode 100644
+index 0000000..9114730
+--- /dev/null
++++ b/app/src/test/java/com/isaakhanimann/journal/ui/tabs/search/custom/CustomSubstancePrefillTest.kt
+@@ -0,0 +1,160 @@
++/*
++ * This file is part of PsyJournal, a fork of PsychonautWiki Journal.
++ *
++ * SPDX-License-Identifier: GPL-3.0-or-later
++ */
++
++package com.isaakhanimann.journal.ui.tabs.search.custom
++
++import com.isaakhanimann.journal.data.substances.AdministrationRoute
++import com.isaakhanimann.journal.data.substances.classes.Substance
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationRange
++import com.isaakhanimann.journal.data.substances.classes.roa.DurationUnits
++import com.isaakhanimann.journal.data.substances.classes.roa.Roa
++import com.isaakhanimann.journal.data.substances.classes.roa.RoaDose
++import com.isaakhanimann.journal.data.substances.classes.roa.RoaDuration
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class CustomSubstancePrefillTest {
++    private fun range(min: Float, max: Float, units: DurationUnits) = DurationRange(min, max, units)
++
++    private val fullDuration = RoaDuration(
++        onset = range(10f, 20f, DurationUnits.MINUTES),
++        comeup = range(20f, 40f, DurationUnits.MINUTES),
++        peak = range(1f, 2f, DurationUnits.HOURS),
++        offset = range(2f, 3f, DurationUnits.HOURS),
++        total = null,
++        afterglow = null
++    )
++
++    private fun roa(
++        dose: RoaDose? = RoaDose("mg", 10.0, 20.0, 40.0, 80.0),
++        duration: RoaDuration? = fullDuration,
++        route: AdministrationRoute = AdministrationRoute.ORAL
++    ) = Roa(route, dose, duration, null)
++
++    private fun substance(name: String, commonNames: List<String> = emptyList(), roas: List<Roa> = listOf(roa())) =
++        Substance(
++            name = name, commonNames = commonNames, url = "", isApproved = true, tolerance = null,
++            crossTolerances = emptyList(), addictionPotential = null, toxicities = emptyList(),
++            categories = emptyList(), summary = null, effectsSummary = null, dosageRemark = null,
++            generalRisks = null, longtermRisks = null, saferUse = emptyList(), interactions = null, roas = roas
++        )
++
++    @Test
++    fun unitsConvertBetweenMicrogramsMilligramsAndGrams() {
++        assertEquals(100.0, convertDose(0.1, "mg", "µg")!!, 0.0)
++        assertEquals(0.25, convertDose(250.0, "µg", "mg")!!, 0.0)
++        assertEquals(2.0, convertDose(2000.0, "mg", "g")!!, 0.0)
++        assertEquals(5.0, convertDose(5.0, "mL", "mL")!!, 0.0)
++        assertNull(convertDose(5.0, "mg", "mL"))
++    }
++
++    @Test
++    fun aCompleteRouteFillsDosesAndDurations() {
++        val info = roaInfoFrom(roa(), "mg")!!
++        assertEquals(AdministrationRoute.ORAL, info.route)
++        assertEquals(10.0, info.lightMin!!, 0.0)
++        assertEquals(80.0, info.heavyMin!!, 0.0)
++        assertEquals(DurationUnits.HOURS, info.peak!!.units)
++        assertEquals(40f, info.comeup!!.max, 0f)
++    }
++
++    @Test
++    fun dosesAreConvertedIntoTheUnitsThePersonChose() {
++        val info = roaInfoFrom(roa(dose = RoaDose("mg", 0.1, 0.2, 0.4, 0.8)), "µg")!!
++        assertEquals(100.0, info.lightMin!!, 0.0)
++        assertEquals(800.0, info.heavyMin!!, 0.0)
++    }
++
++    @Test
++    fun dosesInUnitsThatCantBeConvertedAreLeftOutButDurationsStay() {
++        val info = roaInfoFrom(roa(dose = RoaDose("mL", 1.0, 2.0, 3.0, 4.0)), "mg")!!
++        assertNull(info.lightMin)
++        assertNotNull(info.onset)
++    }
++
++    @Test
++    fun secondsBecomeMinutesAndDaysBecomeHours() {
++        val duration = fullDuration.copy(
++            onset = range(30f, 90f, DurationUnits.SECONDS),
++            offset = range(1f, 2f, DurationUnits.DAYS)
++        )
++        val info = roaInfoFrom(roa(duration = duration), "mg")!!
++        assertEquals(DurationUnits.MINUTES, info.onset!!.units)
++        assertEquals(0.5f, info.onset!!.min, 0f)
++        assertEquals(1.5f, info.onset!!.max, 0f)
++        assertEquals(DurationUnits.HOURS, info.offset!!.units)
++        assertEquals(48f, info.offset!!.max, 0f)
++    }
++
++    @Test
++    fun incompleteDurationsGiveDosesOnly() {
++        val info = roaInfoFrom(roa(duration = fullDuration.copy(comeup = null)), "mg")!!
++        assertNotNull(info.lightMin)
++        assertNull(info.onset)
++        assertNull(info.peak)
++    }
++
++    @Test
++    fun incompleteOrUnorderedDosesGiveDurationsOnly() {
++        assertNull(roaInfoFrom(roa(dose = RoaDose("mg", 10.0, null, 40.0, 80.0)), "mg")!!.lightMin)
++        assertNull(roaInfoFrom(roa(dose = RoaDose("mg", 10.0, 5.0, 40.0, 80.0)), "mg")!!.lightMin)
++    }
++
++    @Test
++    fun aRouteWithNothingUsableIsLeftOut() {
++        assertNull(roaInfoFrom(roa(dose = null, duration = null), "mg"))
++        assertNull(roaInfoFrom(roa(dose = RoaDose("mg", null, null, null, null), duration = fullDuration.copy(peak = null)), "mg"))
++    }
++
++    @Test
++    fun theFilledInRoutesPassTheFormsOwnChecks() {
++        val info = roaInfoFrom(roa(), "mg")!!
++        assertEquals(true, RoaFormState.from(info).isValid)
++    }
++
++    @Test
++    fun blankUnitsTakeTheUnitsOfTheSubstance() {
++        val result = prefillFrom(substance("LSD", roas = listOf(roa(dose = RoaDose("µg", 25.0, 75.0, 150.0, 300.0)))), "")!!
++        assertEquals("µg", result.units)
++        assertEquals(1, result.roaInfos.size)
++    }
++
++    @Test
++    fun unitsThePersonChoseAreKept() {
++        val result = prefillFrom(substance("MDMA"), "mg")!!
++        assertNull(result.units)
++    }
++
++    @Test
++    fun aSubstanceWithNothingUsableGivesNoResult() {
++        assertNull(prefillFrom(substance("X", roas = listOf(roa(dose = null, duration = null))), "mg"))
++        assertNull(prefillFrom(substance("Y", roas = emptyList()), "mg"))
++    }
++
++    @Test
++    fun substancesAreFoundByNameOrCommonNameIgnoringCase() {
++        val all = listOf(
++            substance("Methamphetamine", commonNames = listOf("Meth", "Crystal")),
++            substance("Amphetamine", commonNames = listOf("Speed", "Adderall"))
++        )
++        assertEquals("Amphetamine", findSubstanceByName("amphetamine", all)!!.name)
++        assertEquals("Amphetamine", findSubstanceByName("  ADDERALL ", all)!!.name)
++        assertEquals("Methamphetamine", findSubstanceByName("Meth", all)!!.name)
++        assertNull(findSubstanceByName("", all))
++        assertNull(findSubstanceByName("Unknown thing", all))
++    }
++
++    @Test
++    fun theRealNameWinsOverACommonNameOfAnotherSubstance() {
++        val all = listOf(
++            substance("Alpha", commonNames = listOf("Beta")),
++            substance("Beta")
++        )
++        assertEquals("Beta", findSubstanceByName("beta", all)!!.name)
++    }
++}
